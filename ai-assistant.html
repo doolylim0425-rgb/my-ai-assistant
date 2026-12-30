@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="내 비서">
+<title>내 비서</title>
+<style>
+:root{color-scheme:light;--bg:#eef2f1;--card:#fff;--ink:#17262b;--sub:#5d7076;--line:#d3dddc;--me:#0f5c63;--meInk:#fff}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#10191c;--card:#1a272b;--ink:#e5eeed;--sub:#93a8ac;--line:#2c3d42;--me:#7fd1c4;--meInk:#0d2326}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.65 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+#app{height:100dvh;max-width:760px;margin:auto;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{cursor:pointer}
+.primary{background:var(--me);color:var(--meInk);border-color:var(--me)}
+#log{flex:1;overflow-y:auto;padding:18px 14px;display:flex;flex-direction:column;gap:16px}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere}
+.user{align-self:flex-end;max-width:85%;background:var(--me);color:var(--meInk);padding:8px 14px;border-radius:16px 16px 4px 16px}
+.assistant{border-left:3px solid var(--me);padding-left:12px}
+.empty{margin:auto;text-align:center;color:var(--sub)}
+footer{display:flex;gap:8px;padding:10px 14px;align-items:flex-end}
+textarea{flex:1;resize:none;max-height:140px;border-radius:16px}
+dialog{width:min(92vw,420px);margin:auto;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:16px;padding:18px}
+dialog::backdrop{background:#0008}
+label{display:block;margin:12px 0 4px;font-size:14px;color:var(--sub)}
+dialog input,dialog select,dialog textarea{width:100%}
+.row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+#list button{display:block;width:100%;text-align:left;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <button id="chatsBtn">대화 목록</button>
+    <h1 id="name">내 비서</h1>
+    <button id="newBtn">새 대화</button>
+    <button id="setBtn">설정</button>
+  </header>
+  <main id="log" aria-live="polite"></main>
+  <footer>
+    <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?"></textarea>
+    <button id="send" class="primary">보내기</button>
+  </footer>
+</div>
+
+<dialog id="settings">
+  <label for="key">OpenRouter API 키 (이 기기에만 저장)</label>
+  <input id="key" type="password" placeholder="sk-or-..." autocomplete="off">
+  <label for="model">모델</label>
+  <select id="model"></select>
+  <label for="aname">비서 이름</label>
+  <input id="aname">
+  <label for="sys">비서에게 항상 알려줄 내용</label>
+  <textarea id="sys" rows="4"></textarea>
+  <div class="row"><button id="cancel">닫기</button><button id="save" class="primary">저장</button></div>
+</dialog>
+
+<dialog id="chats">
+  <div id="list"></div>
+  <div class="row"><button id="del">현재 대화 삭제</button><button id="close">닫기</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
+const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { alert('저장 공간이 부족해요. 오래된 대화를 삭제해 주세요.') } };
+
+let cfg = load('cfg', {key:'', model:'openrouter/auto', name:'내 비서', sys:'너는 친절하고 정확한 개인 비서야. 한국어로 간결하게 답해.'});
+let chats = load('chats', []);
+let cur = chats[0] || {msgs:[]};
+let ctrl = null;
+
+function bubble(role, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.textContent = text;
+  $('log').append(d);
+  return d;
+}
+
+function render() {
+  $('name').textContent = cfg.name;
+  $('log').textContent = '';
+  cur.msgs.forEach(m => bubble(m.role, m.content));
+  if (!cur.msgs.length) {
+    const p = document.createElement('p');
+    p.className = 'empty';
+    p.textContent = cfg.key ? '질문이나 할 일을 적어 보세요.' : '먼저 설정에서 OpenRouter API 키를 넣어 주세요.';
+    $('log').append(p);
+  }
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+async function send() {
+  if (ctrl) return ctrl.abort();
+  const text = $('input').value.trim();
+  if (!text) return;
+  if (!cfg.key) return openSettings();
+
+  const chat = cur;
+  if (!chats.includes(chat)) chats.unshift(chat);
+  chat.msgs.push({role:'user', content:text});
+  $('input').value = '';
+  $('input').style.height = 'auto';
+  render();
+
+  const out = bubble('assistant', '생각 중...');
+  let answer = '';
+  ctrl = new AbortController();
+  $('send').textContent = '멈추기';
+  ['chatsBtn','newBtn'].forEach(i => $(i).disabled = true);
+
+  try {
+    const now = new Date().toLocaleString('ko-KR');
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: {Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        model: cfg.model,
+        stream: true,
+        messages: [{role:'system', content: cfg.sys + '\n현재 시각: ' + now}, ...chat.msgs.slice(-30)]
+      })
+    });
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      throw new Error(res.status + ' ' + (e.error?.message || ''));
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ') || line.includes('[DONE]')) continue;
+        const data = JSON.parse(line.slice(6));
+        if (data.error) throw new Error(data.error.message);
+        const piece = data.choices?.[0]?.delta?.content;
+        if (!piece) continue;
+        const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60;
+        answer += piece;
+        out.textContent = answer;
+        if (atBottom) $('log').scrollTop = $('log').scrollHeight;
+      }
+    }
+    if (!answer) out.textContent = '빈 답변이 왔어요. 다른 모델을 골라 보세요.';
+  } catch (e) {
+    out.textContent = (answer ? answer + '\n\n' : '') +
+      (e.name === 'AbortError' ? '(멈췄어요)' : '오류: ' + e.message + '\n키, 크레딧, 인터넷 연결을 확인해 주세요.');
+  }
+  if (answer) chat.msgs.push({role:'assistant', content:answer});
+  store('chats', chats);
+  ctrl = null;
+  $('send').textContent = '보내기';
+  ['chatsBtn','newBtn'].forEach(i => $(i).disabled = false);
+}
+
+function fillModels(ids) {
+  $('model').replaceChildren(...[...new Set(['openrouter/auto', cfg.model, ...ids])].map(id => new Option(id, id)));
+  $('model').value = cfg.model;
+}
+
+async function openSettings() {
+  $('key').value = cfg.key;
+  $('aname').value = cfg.name;
+  $('sys').value = cfg.sys;
+  fillModels([]);
+  $('settings').showModal();
+  try {
+    const r = await (await fetch('https://openrouter.ai/api/v1/models')).json();
+    const chosen = $('model').value;
+    fillModels(r.data.map(m => m.id).sort());
+    $('model').value = chosen;
+  } catch {}
+}
+
+$('setBtn').onclick = openSettings;
+$('cancel').onclick = () => $('settings').close();
+$('save').onclick = () => {
+  cfg = {key:$('key').value.trim(), model:$('model').value, name:$('aname').value.trim() || '내 비서', sys:$('sys').value};
+  store('cfg', cfg);
+  $('settings').close();
+  if (!ctrl) render();
+};
+$('newBtn').onclick = () => { cur = {msgs:[]}; render(); $('input').focus(); };
+$('chatsBtn').onclick = () => {
+  $('list').replaceChildren(...chats.map(c => {
+    const b = document.createElement('button');
+    b.textContent = c.msgs[0]?.content || '새 대화';
+    b.onclick = () => { cur = c; render(); $('chats').close(); };
+    return b;
+  }));
+  if (!chats.length) $('list').textContent = '아직 저장된 대화가 없어요.';
+  $('chats').showModal();
+};
+$('close').onclick = () => $('chats').close();
+$('del').onclick = () => {
+  if (!chats.includes(cur) || !confirm('이 대화를 삭제할까요?')) return;
+  chats = chats.filter(c => c !== cur);
+  store('chats', chats);
+  cur = chats[0] || {msgs:[]};
+  render();
+  $('chats').close();
+};
+$('send').onclick = send;
+$('input').oninput = e => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 2 + 'px'; };
+$('input').onkeydown = e => {
+  // PC는 Enter로 전송, 폰은 Enter가 줄바꿈
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) {
+    e.preventDefault();
+    if (!ctrl) send();
+  }
+};
+render();
+</script>
+</body>
+</html>
