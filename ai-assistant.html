@@ -31,6 +31,7 @@ label{display:block;margin:12px 0 4px;font-size:14px;color:var(--sub)}
 dialog input,dialog select,dialog textarea{width:100%}
 .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 .msg a{color:inherit}
+.msg a.cal{display:block;margin-top:8px;padding:8px 12px;border:1px solid var(--me);border-radius:10px;text-decoration:none}
 dialog input[type=checkbox]{width:auto;margin-right:8px}
 #list button{display:block;width:100%;text-align:left;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 </style>
@@ -80,6 +81,13 @@ let ctrl = null;
 
 // 주소(http)는 누를 수 있는 링크로 표시
 function show(el, text) {
+  const events = [];
+  if (el.classList.contains('assistant')) {
+    text = text.replace(/\[일정\][^\n]*/g, line => {
+      try { const b = eventButton(JSON.parse(line.slice(4))); if (b) events.push(b); } catch {}
+      return '';
+    }).trim();
+  }
   el.replaceChildren(...text.split(/(https?:\/\/[^\s<>"]+)/).map((part, i) => {
     if (i % 2 === 0) return document.createTextNode(part);
     const a = document.createElement('a');
@@ -87,7 +95,36 @@ function show(el, text) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     return a;
-  }));
+  }), ...events);
+}
+
+// 일정 정보를 캘린더 파일(.ics)로 바꾸는 버튼
+function eventButton(ev) {
+  const form = /^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/;
+  if (!ev.title || !form.test(ev.start)) return null;
+  const allDay = !ev.start.includes('T');
+  const start = new Date(allDay ? ev.start + 'T00:00' : ev.start);
+  let end = !allDay && form.test(ev.end) ? new Date(ev.end) : null;
+  if (!(end > start)) {
+    end = new Date(start);
+    allDay ? end.setDate(end.getDate() + 1) : end.setHours(end.getHours() + 1);
+  }
+  const p = n => String(n).padStart(2, '0');
+  const f = d => d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +
+    (allDay ? '' : 'T' + p(d.getHours()) + p(d.getMinutes()) + '00');
+  const kind = allDay ? ';VALUE=DATE:' : ':';
+  const title = String(ev.title).replace(/[\\;,]/g, '\\$&').replace(/\s+/g, ' ');
+  const ics = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//my-ai-assistant//KO','BEGIN:VEVENT',
+    'UID:' + f(start) + '-' + encodeURIComponent(ev.title).slice(0, 40) + '@assistant',
+    'DTSTAMP:' + new Date().toISOString().replace(/[-:]|\.\d+/g, ''),
+    'DTSTART' + kind + f(start), 'DTEND' + kind + f(end), 'SUMMARY:' + title,
+    'END:VEVENT','END:VCALENDAR'].join('\r\n');
+  const a = document.createElement('a');
+  a.className = 'cal';
+  a.href = URL.createObjectURL(new Blob([ics], {type:'text/calendar'}));
+  a.download = 'event.ics';
+  a.textContent = '캘린더에 추가: ' + ev.title + ' (' + ev.start.replace('T', ' ') + ')';
+  return a;
 }
 
 function bubble(role, text) {
@@ -132,7 +169,8 @@ async function send() {
   ['chatsBtn','newBtn'].forEach(i => $(i).disabled = true);
 
   try {
-    const now = new Date().toLocaleString('ko-KR');
+    const now = new Date().toLocaleString('ko-KR', {dateStyle:'full', timeStyle:'short'});
+    const calRule = '\n사용자가 일정 추가를 요청하면 답변 끝에 일정마다 한 줄씩 다음 형식으로 적어: [일정]{"title":"치과","start":"2027-01-05T15:00","end":"2027-01-05T16:00"} 하루 종일 일정은 start에 날짜만 적고 end는 빼. 날짜를 모르면 적지 말고 물어봐. 등록은 사용자가 버튼을 눌러야 되므로 등록했다고 말하지 마.';
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       signal: ctrl.signal,
@@ -141,7 +179,7 @@ async function send() {
         model: cfg.model,
         stream: true,
         ...(cfg.web !== false && {tools: [{type:'openrouter:web_search', parameters:{max_results:3}}]}),
-        messages: [{role:'system', content: cfg.sys + '\n현재 시각: ' + now}, ...chat.msgs.slice(-30)]
+        messages: [{role:'system', content: cfg.sys + '\n현재 시각: ' + now + calRule}, ...chat.msgs.slice(-30)]
       })
     });
     if (!res.ok) {
@@ -167,14 +205,12 @@ async function send() {
         if (!piece) continue;
         const atBottom = $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 60;
         answer += piece;
-        out.textContent = answer;
+        out.textContent = answer.replace(/\[일정\][^\n]*/g, '');
         if (atBottom) $('log').scrollTop = $('log').scrollHeight;
       }
     }
-    if (answer && sources.size) {
-      answer += '\n\n출처\n' + [...sources].join('\n');
-      show(out, answer);
-    }
+    if (answer && sources.size) answer += '\n\n출처\n' + [...sources].join('\n');
+    if (answer) show(out, answer);
     if (!answer) out.textContent = '빈 답변이 왔어요. 다른 모델을 골라 보세요.';
   } catch (e) {
     out.textContent = (answer ? answer + '\n\n' : '') +
